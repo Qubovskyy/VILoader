@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 #define GTA6_API_NAME "gta6"
-#define GTA6_API_VERSION 1
+#define GTA6_API_VERSION 2
 #define GTA6_MAX_SLOTS 32
 
 typedef void (*Gta6TickCallback)(void* user);
@@ -30,6 +30,10 @@ typedef struct Gta6Api {
     int (*on_tick)(Gta6TickCallback cb, void* user);
     /* A native's hash by name, 0 if unknown; needs natives.json (the NativeDB) next to gta6.dll (VILoader). */
     uint64_t (*hash_of)(const char* name);
+    /* Version 2. Inside a tick: 0 takes the game script lent to the ticks away (natives run as outside any
+       script), 1 gives it back. GET_SHAPE_TEST_RESULT needs it away: it makes a script handle of what a ray hit and
+       crashes on the map. VI_E_FAILED outside a tick or when no script is lent. */
+    int (*script)(int on);
 } Gta6Api;
 
 #ifdef __cplusplus

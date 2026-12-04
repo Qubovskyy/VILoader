@@ -28,7 +28,7 @@ use std::sync::{Mutex, OnceLock};
 
 use vi_modapi::{VI_E_ARGS, VI_E_FAILED, VI_OK, ViApi};
 
-pub const GTA6_API_VERSION: u32 = 1;
+pub const GTA6_API_VERSION: u32 = 2;
 /// The most argument or result slots one call takes.
 pub const MAX_SLOTS: usize = 32;
 
@@ -50,6 +50,10 @@ pub struct Gta6Api {
     /// A native's hash by its name ("PLAYER_PED_ID"), 0 if unknown. Needs `natives.json` (ScriptHook VI's
     /// NativeDB for this build) next to this DLL (in `VILoader`).
     pub hash_of: unsafe extern "C" fn(name: *const c_char) -> u64,
+    /// Inside a tick: 0 takes the game script lent to the ticks away (natives then run as outside any script), 1
+    /// gives it back. Some natives misbehave with one: GET_SHAPE_TEST_RESULT makes a script handle of what a ray
+    /// hit and crashes on the map. VI_E_FAILED outside a tick or when no script is lent. (Version 2.)
+    pub script: unsafe extern "C" fn(on: c_int) -> c_int,
 }
 
 pub type TickCallback = unsafe extern "C" fn(user: *mut c_void);
@@ -360,6 +364,17 @@ fn context_to_lend(api: &ViApi, s: &Script) -> usize {
 
 thread_local! {
     static IN_TICK: Cell<bool> = const { Cell::new(false) };
+    /// During the ticks: the slot of the running script and the context lent in it (0, 0: none lent).
+    static LENDING: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+unsafe extern "C" fn script(on: c_int) -> c_int {
+    let (slot, context) = LENDING.get();
+    if !IN_TICK.get() || slot == 0 {
+        return VI_E_FAILED;
+    }
+    unsafe { *(slot as *mut usize) = if on != 0 { context } else { 0 } };
+    VI_OK
 }
 
 unsafe extern "C" fn native(hash: u64) -> usize {
@@ -433,6 +448,7 @@ fn run_ticks() {
             let context = context_to_lend(api, s);
             (context != 0 && unsafe { *slot } == 0).then(|| {
                 unsafe { *slot = context };
+                LENDING.set((slot as usize, context));
                 slot
             })
         }
@@ -449,6 +465,7 @@ fn run_ticks() {
         }
     }
     IN_TICK.set(false);
+    LENDING.set((0, 0));
     if let Some(slot) = slot {
         unsafe { *slot = 0 };
     }
@@ -579,6 +596,7 @@ pub unsafe extern "C" fn vi_mod_init(api: *const ViApi) -> c_int {
         invoke,
         on_tick,
         hash_of,
+        script,
     });
     unsafe { (api.publish)(api, c"gta6".as_ptr(), out as *const Gta6Api as *mut c_void) }
 }

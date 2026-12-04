@@ -79,6 +79,17 @@ bool on_tick(F f) {
 // A native's hash by name (needs natives.json in VILoader\); 0 if unknown.
 inline uint64_t hash_of(const char* name) { return api()->hash_of(name); }
 
+// Inside a tick, while it lives: natives run as outside any game script (see Gta6Api::script).
+struct NoScript {
+    bool taken = api()->script(0) == VI_OK;
+    NoScript() = default;
+    NoScript(const NoScript&) = delete;
+    NoScript& operator=(const NoScript&) = delete;
+    ~NoScript() {
+        if (taken) api()->script(1);
+    }
+};
+
 namespace detail {
 template <typename T>
 constexpr uint32_t slots() { return static_cast<uint32_t>((sizeof(T) + 7) / 8); }
