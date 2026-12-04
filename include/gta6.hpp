@@ -1,0 +1,134 @@
+// GTA VI natives in C++, over the gta6 mod (gta6.h). Header-only, C++17.
+//
+//   #include "gta6_natives.hpp"   // generated: tools/gen_natives.py (see README); includes this
+//   VI_EXPORT int vi_mod_init(const ViApi* a) { return vi::init(a) ? 0 : 1; }
+//   VI_EXPORT void vi_mod_ready(const ViApi*) {
+//       if (!gta6::init()) return;
+//       gta6::on_tick([] {
+//           gta6::Ped me = PLAYER::PLAYER_PED_ID();
+//           gta6::Vector3 at = ENTITY::GET_ENTITY_COORDS(me, true);
+//       });
+//   }
+#pragma once
+#include <cstring>
+#include <type_traits>
+
+#include "gta6.h"
+#include "viloader.hpp"
+
+namespace gta6 {
+
+// Four packed floats in two slots, as the game moves them.
+struct Vector3 {
+    float x = 0, y = 0, z = 0;
+    float unused = 0;
+};
+static_assert(sizeof(Vector3) == 16);
+
+// Entities (peds, vehicles, objects, pickups) are 16-byte handles: two slots.
+struct Handle {
+    uint64_t lo = 0, hi = 0;
+    bool valid() const { return lo != 0 || hi != 0; }
+    friend bool operator==(const Handle& a, const Handle& b) { return a.lo == b.lo && a.hi == b.hi; }
+    friend bool operator!=(const Handle& a, const Handle& b) { return !(a == b); }
+};
+using Entity = Handle;
+using Ped = Handle;
+using Vehicle = Handle;
+using Object = Handle;
+using Pickup = Handle;
+
+// One-slot values.
+using Any = uint64_t;
+using Hash = uint32_t;
+using BOOL = int;
+using Cam = int;
+using Blip = int;
+using Interior = int;
+using Volume = int;
+using Prompt = int;
+using ScrHandle = int;
+using ItemSet = int;
+using AnimScene = int;
+using FireId = int;
+
+// Results the database gives no type that fits.
+template <size_t N>
+struct Slots {
+    uint64_t v[N];
+};
+
+inline const Gta6Api*& api() {
+    static const Gta6Api* a = nullptr;
+    return a;
+}
+
+// Finds the gta6 mod; call it in vi_mod_ready (after vi::init). False if it is not loaded.
+inline bool init() {
+    api() = vi::lookup<const Gta6Api>(GTA6_API_NAME);
+    return api() && api()->version >= GTA6_API_VERSION;
+}
+
+// Once per frame on the game's script thread: the only place natives may be called.
+template <typename F>
+bool on_tick(F f) {
+    auto* boxed = new F(std::move(f));
+    return api()->on_tick([](void* user) { (*static_cast<F*>(user))(); }, boxed) == VI_OK;
+}
+
+// A native's hash by name (needs natives.json in VILoader\); 0 if unknown.
+inline uint64_t hash_of(const char* name) { return api()->hash_of(name); }
+
+namespace detail {
+template <typename T>
+constexpr uint32_t slots() { return static_cast<uint32_t>((sizeof(T) + 7) / 8); }
+
+template <typename T>
+void push(uint64_t* args, uint32_t& n, const T& v) {
+    static_assert(std::is_trivially_copyable_v<T>, "native arguments are plain values");
+    if (n + slots<T>() > GTA6_MAX_SLOTS) return;
+    std::memcpy(args + n, &v, sizeof v);
+    n += slots<T>();
+}
+}  // namespace detail
+
+// Calls a native by hash: each argument takes sizeof/8 slots (rounded up), the result likewise.
+// Off the tick or with an unknown hash the result is R{} (invoke_raw gives the error).
+template <typename R = void, typename... A>
+R invoke(uint64_t hash, const A&... a) {
+    alignas(16) uint64_t args[GTA6_MAX_SLOTS] = {};
+    uint32_t n = 0;
+    (detail::push(args, n, a), ...);
+    if constexpr (std::is_void_v<R>) {
+        api()->invoke(hash, args, n, nullptr, 0);
+    } else {
+        static_assert(std::is_trivially_copyable_v<R> && detail::slots<R>() <= GTA6_MAX_SLOTS);
+        alignas(16) uint64_t ret[detail::slots<R>()] = {};
+        R r{};
+        if (api()->invoke(hash, args, n, ret, detail::slots<R>()) == VI_OK) std::memcpy(&r, ret, sizeof r);
+        return r;
+    }
+}
+
+// The game's name hash (Jenkins one-at-a-time, lower-cased first): models, controls, stats by name.
+constexpr uint32_t joaat(const char* s) {
+    uint32_t h = 0;
+    for (; *s; ++s) {
+        char c = *s;
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        h += static_cast<unsigned char>(c);
+        h += h << 10;
+        h ^= h >> 6;
+    }
+    h += h << 3;
+    h ^= h >> 11;
+    h += h << 15;
+    return h;
+}
+
+// The C call, with its error code.
+inline int invoke_raw(uint64_t hash, const uint64_t* args, uint32_t nargs, uint64_t* ret, uint32_t nret) {
+    return api()->invoke(hash, args, nargs, ret, nret);
+}
+
+}  // namespace gta6
