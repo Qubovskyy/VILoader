@@ -1,0 +1,12 @@
+[package]
+name = "hello-mod"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+vi-modapi = { path = "../../vi-modapi" }
