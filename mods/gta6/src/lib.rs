@@ -13,8 +13,9 @@
 //! - Natives that make things (cameras, entities) give them to the running script, which the game keeps in a
 //!   thread-local slot; outside the game's scripts it is empty and they fail. So the ticks borrow a live
 //!   script's context: the game's getter of that slot is hooked to see one ([`SCRIPT_GETTER`]), it is checked
-//!   against the game's table of scripts ([`SCRIPT_LOOKUP`]) and put in the slot for the ticks only. Only a
-//!   script with a handler ([`SCRIPT_HANDLER`]) is lent: one without gives the things made to no one (a crash).
+//!   against the game's table of scripts ([`SCRIPT_LOOKUP`]), and the ticks get a context of their own pointing at
+//!   it, put in the slot for the ticks only. Only a script the game finds a handler for ([`SCRIPT_HANDLER`]) is
+//!   lent: one without gives the things made to no one (a crash).
 //!
 //! The handler shape and the call context were found by kylepelham/El1xr; the update by ScriptHook VI
 //! (modpapi/scripthook-vi). Hashes and names are those of ScriptHook VI's NativeDB (CC BY 4.0).
@@ -22,7 +23,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use vi_modapi::{VI_E_ARGS, VI_E_FAILED, VI_OK, ViApi};
@@ -276,31 +277,27 @@ struct Script {
     handler: Option<unsafe extern "C" fn() -> usize>,
 }
 
-thread_local! {
-    /// In `has_handler`: the script getter it calls passes straight through.
-    static ASKING: Cell<bool> = const { Cell::new(false) };
-}
-
 /// Whether the game finds a handler for script `context` (put in this thread's slot while it asks). `context` is
 /// the game's own, live; this runs on the game's thread.
 fn has_handler(s: &Script, context: usize) -> bool {
     let Some(handler) = s.handler else { return true };
     let slot = script_slot(s);
-    ASKING.with(|a| a.set(true));
     let (old, found) = unsafe {
         let old = *slot;
         *slot = context;
         (old, handler())
     };
     unsafe { *slot = old };
-    ASKING.with(|a| a.set(false));
     found != 0
 }
 static SCRIPT: OnceLock<Script> = OnceLock::new();
 static GETTER_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-/// The last script context the game was seen running, and the one lent to the ticks.
-static SEEN: AtomicUsize = AtomicUsize::new(0);
-static LENT: AtomicUsize = AtomicUsize::new(0);
+/// Ids of the scripts the game was seen running (0: free), recorded by the getter hook alone.
+static SEEN_IDS: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+/// The context lent to the ticks: the game reads only its +8 (the script's data), so the ticks get one of their
+/// own that lives as long as the script does (a running script's own context lasts only while it runs).
+static LENT_CONTEXT: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+static LENT_ID: AtomicU32 = AtomicU32::new(0);
 static FIRST_TICK: std::sync::Once = std::sync::Once::new();
 /// Update kinds seen so far (a bit each), for the log.
 static KINDS_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -314,14 +311,13 @@ fn script_slot(s: &Script) -> *mut usize {
 
 unsafe extern "C" fn script_getter(out: *mut u32) {
     if let Some(s) = SCRIPT.get() {
-        static REFUSED: AtomicUsize = AtomicUsize::new(0);
+        // Only noted here: asking the game anything from inside its own getter is not safe.
         let running = unsafe { *script_slot(s) };
-        let new = running != 0 && running != SEEN.load(Ordering::Relaxed) && running != REFUSED.load(Ordering::Relaxed);
-        if new && !ASKING.with(|a| a.get()) {
-            if has_handler(s, running) {
-                SEEN.store(running, Ordering::Relaxed);
-            } else {
-                REFUSED.store(running, Ordering::Relaxed);
+        let data = if running != 0 { unsafe { *((running + 8) as *const usize) } } else { 0 };
+        let id = if data != 0 { unsafe { *((data + s.id) as *const u32) } } else { 0 };
+        if id != 0 && !SEEN_IDS.iter().any(|x| x.load(Ordering::Relaxed) == id) {
+            if let Some(free) = SEEN_IDS.iter().find(|x| x.load(Ordering::Relaxed) == 0) {
+                let _ = free.compare_exchange(0, id, Ordering::Relaxed, Ordering::Relaxed);
             }
         }
     }
@@ -329,40 +325,37 @@ unsafe extern "C" fn script_getter(out: *mut u32) {
     unsafe { original(out) }
 }
 
-/// The script id a context belongs to, if the game still runs that script.
-fn live_script(api: &ViApi, s: &Script, context: usize) -> Option<u32> {
-    let read = |at: usize, out: &mut [u8]| unsafe { (api.read_memory)(at, out.as_mut_ptr().cast(), out.len()) } == VI_OK;
-    let mut data = [0u8; 8];
-    let mut id = [0u8; 4];
-    if context == 0 || !read(context + 8, &mut data) || !read(usize::from_le_bytes(data) + s.id, &mut id) {
-        return None;
+/// The ticks' own context, pointing at script `id` if the game has a handler for it.
+fn lend_script(s: &Script, id: u32) -> bool {
+    let data = unsafe { (s.lookup)(id) };
+    if data == 0 {
+        return false;
     }
-    let id = u32::from_le_bytes(id);
-    (id != 0 && unsafe { (s.lookup)(id) } == usize::from_le_bytes(data) && has_handler(s, context)).then_some(id)
+    LENT_CONTEXT[1].store(data, Ordering::Relaxed);
+    has_handler(s, LENT_CONTEXT.as_ptr() as usize)
 }
 
-/// A live script context for the ticks: the one lent before while its script runs, else the last one seen.
+/// A context for the ticks: the one lent before while its script has a handler, else one of a script seen running
+/// that has one; 0 if none has.
 fn context_to_lend(api: &ViApi, s: &Script) -> usize {
-    let lent = LENT.load(Ordering::Relaxed);
-    if live_script(api, s, lent).is_some() {
-        return lent;
+    let lent = LENT_ID.load(Ordering::Relaxed);
+    if lent != 0 && lend_script(s, lent) {
+        return LENT_CONTEXT.as_ptr() as usize;
     }
-    let seen = SEEN.load(Ordering::Relaxed);
-    let next = if seen != lent { live_script(api, s, seen).map(|id| (seen, id)) } else { None };
-    match next {
-        Some((context, id)) => {
+    for seen in &SEEN_IDS {
+        let id = seen.load(Ordering::Relaxed);
+        if id != 0 && id != lent && lend_script(s, id) {
             api.log_str(&format!("ticks run as game script {id}"));
-            LENT.store(context, Ordering::Relaxed);
-            context
-        }
-        None => {
-            if lent != 0 {
-                api.log_str("the game script the ticks ran as ended; waiting for another");
-            }
-            LENT.store(0, Ordering::Relaxed);
-            0
+            LENT_ID.store(id, Ordering::Relaxed);
+            return LENT_CONTEXT.as_ptr() as usize;
         }
     }
+    if lent != 0 {
+        api.log_str("the game script the ticks ran as has no handler any more; waiting for another");
+        LENT_ID.store(0, Ordering::Relaxed);
+    }
+    LENT_CONTEXT[1].store(0, Ordering::Relaxed);
+    0
 }
 
 thread_local! {
