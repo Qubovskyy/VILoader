@@ -13,7 +13,8 @@
 //! - Natives that make things (cameras, entities) give them to the running script, which the game keeps in a
 //!   thread-local slot; outside the game's scripts it is empty and they fail. So the ticks borrow a live
 //!   script's context: the game's getter of that slot is hooked to see one ([`SCRIPT_GETTER`]), it is checked
-//!   against the game's table of scripts ([`SCRIPT_LOOKUP`]) and put in the slot for the ticks only.
+//!   against the game's table of scripts ([`SCRIPT_LOOKUP`]) and put in the slot for the ticks only. Only a
+//!   script with a handler ([`SCRIPT_HANDLER`]) is lent: one without gives the things made to no one (a crash).
 //!
 //! The handler shape and the call context were found by kylepelham/El1xr; the update by ScriptHook VI
 //! (modpapi/scripthook-vi). Hashes and names are those of ScriptHook VI's NativeDB (CC BY 4.0).
@@ -90,6 +91,10 @@ const SCRIPT_GETTER: &str = "48 8B 00 48 8B 90 ?? ?? ?? ?? 31 C0 48 85 D2 75 03 
 const GS_LOAD_LEN: usize = 9;
 /// A script by its id (the game's table of scripts, under its lock): `push rsi; sub rsp, 20h; test ecx, ecx; ...`.
 const SCRIPT_LOOKUP: &str = "56 48 83 EC 20 85 C9 75 08 31 C0 48 83 C4 20 5E C3 89 CE 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 44 8B 05 ?? ?? ?? ?? 45 85 C0 0F 84";
+/// The running script's handler, which natives that make things (cameras, entities) give them to: `push rsi;
+/// sub rsp, 30h; ...; call getter; mov ecx, [rsi]; call lookup; test rax, rax; jz; mov rax, [rax+<handler>]`.
+/// Some scripts have none (null): their context is no use to the ticks.
+const SCRIPT_HANDLER: &str = "56 48 83 EC 30 48 8D 74 24 2C 48 89 F1 E8 ?? ?? ?? ?? 8B 0E E8 ?? ?? ?? ?? 48 85 C0 74 0D 48 8B 80 ?? ?? ?? ?? 48 83 C4 30 5E C3";
 
 /// Where the getter keeps the running script (`code` from the [`SCRIPT_GETTER`] match): the slot's offset in the
 /// thread-local block, the id's in the script.
@@ -266,6 +271,17 @@ struct Script {
     slot: usize,
     id: usize,
     lookup: unsafe extern "C" fn(u32) -> usize,
+    /// Offset of the handler in a script's data (0: not found, any script is lent).
+    handler: usize,
+}
+
+/// Whether a running script `context` has a handler. `context` is the game's own, live.
+fn has_handler(s: &Script, context: usize) -> bool {
+    if s.handler == 0 {
+        return true;
+    }
+    let data = unsafe { *((context + 8) as *const usize) };
+    data != 0 && unsafe { *((data + s.handler) as *const usize) } != 0
 }
 static SCRIPT: OnceLock<Script> = OnceLock::new();
 static GETTER_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
@@ -286,7 +302,7 @@ fn script_slot(s: &Script) -> *mut usize {
 unsafe extern "C" fn script_getter(out: *mut u32) {
     if let Some(s) = SCRIPT.get() {
         let running = unsafe { *script_slot(s) };
-        if running != 0 {
+        if running != 0 && has_handler(s, running) {
             SEEN.store(running, Ordering::Relaxed);
         }
     }
@@ -303,7 +319,7 @@ fn live_script(api: &ViApi, s: &Script, context: usize) -> Option<u32> {
         return None;
     }
     let id = u32::from_le_bytes(id);
-    (id != 0 && unsafe { (s.lookup)(id) } == usize::from_le_bytes(data)).then_some(id)
+    (id != 0 && unsafe { (s.lookup)(id) } == usize::from_le_bytes(data) && has_handler(s, context)).then_some(id)
 }
 
 /// A live script context for the ticks: the one lent before while its script runs, else the last one seen.
@@ -511,7 +527,14 @@ fn script_context(api: &ViApi) -> Result<(), String> {
     let tls = tls_array_offset(code[..GS_LOAD_LEN].try_into().unwrap(), getter, read)
         .ok_or("the running script's getter reads thread-local data in an unknown way")?;
     let lookup = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(u32) -> usize>(lookup) };
-    let _ = SCRIPT.set(Script { tls, slot, id, lookup });
+    let handler = api
+        .find(SCRIPT_HANDLER)
+        .and_then(|at| read(at + 32, 4))
+        .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    if handler == 0 {
+        api.log_str("the scripts' handler was not found: natives that make things may fail");
+    }
+    let _ = SCRIPT.set(Script { tls, slot, id, lookup, handler });
     // The loader sets the original before the hook goes live: straight into the static.
     let id = unsafe { (api.hook)(api, getter, script_getter as *const c_void, GETTER_ORIGINAL.as_ptr().cast()) };
     if id <= 0 {
