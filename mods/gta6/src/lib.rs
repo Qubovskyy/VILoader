@@ -91,9 +91,10 @@ const SCRIPT_GETTER: &str = "48 8B 00 48 8B 90 ?? ?? ?? ?? 31 C0 48 85 D2 75 03 
 const GS_LOAD_LEN: usize = 9;
 /// A script by its id (the game's table of scripts, under its lock): `push rsi; sub rsp, 20h; test ecx, ecx; ...`.
 const SCRIPT_LOOKUP: &str = "56 48 83 EC 20 85 C9 75 08 31 C0 48 83 C4 20 5E C3 89 CE 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 44 8B 05 ?? ?? ?? ?? 45 85 C0 0F 84";
-/// The running script's handler, which natives that make things (cameras, entities) give them to: `push rsi;
-/// sub rsp, 30h; ...; call getter; mov ecx, [rsi]; call lookup; test rax, rax; jz; mov rax, [rax+<handler>]`.
-/// Some scripts have none (null): their context is no use to the ticks.
+/// The game's getter of the running script's handler, which natives that make things (cameras, entities) give
+/// them to: `push rsi; sub rsp, 30h; ...; call id; mov ecx, [rsi]; call lookup; test rax, rax; jz; mov rax,
+/// [rax+378h]`. Its id step goes through the hooked script getter and checks more than the script (its state,
+/// the script it works for), so it is asked as it is. Some scripts have none (null): no use to the ticks.
 const SCRIPT_HANDLER: &str = "56 48 83 EC 30 48 8D 74 24 2C 48 89 F1 E8 ?? ?? ?? ?? 8B 0E E8 ?? ?? ?? ?? 48 85 C0 74 0D 48 8B 80 ?? ?? ?? ?? 48 83 C4 30 5E C3";
 
 /// Where the getter keeps the running script (`code` from the [`SCRIPT_GETTER`] match): the slot's offset in the
@@ -271,17 +272,29 @@ struct Script {
     slot: usize,
     id: usize,
     lookup: unsafe extern "C" fn(u32) -> usize,
-    /// Offset of the handler in a script's data (0: not found, any script is lent).
-    handler: usize,
+    /// The game's handler getter ([`SCRIPT_HANDLER`]); None: not found, any script is lent.
+    handler: Option<unsafe extern "C" fn() -> usize>,
 }
 
-/// Whether a running script `context` has a handler. `context` is the game's own, live.
+thread_local! {
+    /// In `has_handler`: the script getter it calls passes straight through.
+    static ASKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the game finds a handler for script `context` (put in this thread's slot while it asks). `context` is
+/// the game's own, live; this runs on the game's thread.
 fn has_handler(s: &Script, context: usize) -> bool {
-    if s.handler == 0 {
-        return true;
-    }
-    let data = unsafe { *((context + 8) as *const usize) };
-    data != 0 && unsafe { *((data + s.handler) as *const usize) } != 0
+    let Some(handler) = s.handler else { return true };
+    let slot = script_slot(s);
+    ASKING.with(|a| a.set(true));
+    let (old, found) = unsafe {
+        let old = *slot;
+        *slot = context;
+        (old, handler())
+    };
+    unsafe { *slot = old };
+    ASKING.with(|a| a.set(false));
+    found != 0
 }
 static SCRIPT: OnceLock<Script> = OnceLock::new();
 static GETTER_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
@@ -301,9 +314,15 @@ fn script_slot(s: &Script) -> *mut usize {
 
 unsafe extern "C" fn script_getter(out: *mut u32) {
     if let Some(s) = SCRIPT.get() {
+        static REFUSED: AtomicUsize = AtomicUsize::new(0);
         let running = unsafe { *script_slot(s) };
-        if running != 0 && has_handler(s, running) {
-            SEEN.store(running, Ordering::Relaxed);
+        let new = running != 0 && running != SEEN.load(Ordering::Relaxed) && running != REFUSED.load(Ordering::Relaxed);
+        if new && !ASKING.with(|a| a.get()) {
+            if has_handler(s, running) {
+                SEEN.store(running, Ordering::Relaxed);
+            } else {
+                REFUSED.store(running, Ordering::Relaxed);
+            }
         }
     }
     let original: unsafe extern "C" fn(*mut u32) = unsafe { std::mem::transmute(GETTER_ORIGINAL.load(Ordering::Acquire)) };
@@ -529,9 +548,8 @@ fn script_context(api: &ViApi) -> Result<(), String> {
     let lookup = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(u32) -> usize>(lookup) };
     let handler = api
         .find(SCRIPT_HANDLER)
-        .and_then(|at| read(at + 32, 4))
-        .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
-    if handler == 0 {
+        .map(|at| unsafe { std::mem::transmute::<usize, unsafe extern "C" fn() -> usize>(at) });
+    if handler.is_none() {
         api.log_str("the scripts' handler was not found: natives that make things may fail");
     }
     let _ = SCRIPT.set(Script { tls, slot, id, lookup, handler });
