@@ -473,6 +473,32 @@ argument and result takes `ceil(size / 8)` slots.
 | `T*` (`gta6::Any*`, `gta6::Vector3*`...) | pointer, one slot | An out-parameter: the native writes the result there |
 | `gta6::Slots<N>` | `uint64_t v[N]` | A result of N slots the database has no type for |
 
+### Classes
+
+`gta6_world.hpp` wraps the common natives in classes (namespace `gta6::sdk`),
+with no generated header needed. They convert to `gta6::Handle`, so they pass
+to the generated natives as they are.
+
+| Class | What it gives |
+| --- | --- |
+| `Entity` | Position (get, set, exact), heading, rotation, forward, offsets, speed, velocity, push, health, dead/in air/in water, invincible, frozen, visible, collision, gravity, alpha, model, remove |
+| `Ped` | Vehicle it uses, in vehicle/on foot/swimming/ragdoll, stop, put into a seat, infinite ammo |
+| `Vehicle` | Driver and seats, repair, engine on/off and health, flip upright, forward speed, doors, locks, lights, explode |
+| `Player` | The player's ped and vehicle, wanted level |
+| `Camera` | A script camera (RAII): position, rotation in degrees, FOV, show; the game camera's position, rotation and FOV |
+| `Controls` | Pressed, just pressed, value, disable, enable, by input name |
+| `Time` | Clock, pause, frame time, game timer, time scale |
+| `World` | Weather, rain, wind, explosions, ground height, waypoint, world to screen |
+| `Ray` | Line of sight through the map; from the camera |
+| `Model` | Exists, request, loaded, release |
+
+`Vector3` gets `+ - * /`, `dot`, `cross`, `length`, `distance`, `normalize`
+and `direction_of(rotation)`.
+
+A native that crashes no longer takes the game down: gta6 catches it, gives
+back the lock the game's natives share, logs `native 0x... crashed` and returns
+`VI_E_CRASHED` for it from then on.
+
 ### Native groups
 
 The generated header puts each native in a namespace by its group, as the
