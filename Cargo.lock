@@ -44,6 +44,7 @@ dependencies = [
 name = "gta6"
 version = "0.3.1"
 dependencies = [
+ "cc",
  "serde_json",
  "vi-modapi",
 ]
