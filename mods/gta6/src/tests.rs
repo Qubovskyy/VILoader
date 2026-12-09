@@ -175,3 +175,22 @@ fn finds_the_natives_lock_and_its_leave() {
     assert_eq!(handler_lock(&c, at), Some((0x9000, 0x4000)));
     assert_eq!(handler_lock(&c[..12], at), None);
 }
+
+#[test]
+fn reads_every_model_key_of_the_store() {
+    // Two buckets: keys {5, 3} with sorted pairs {(3, x), (9, x)}; keys {0, 7} and no pairs.
+    let keys0 = [5u64, 3];
+    let pairs0 = [3u64, 100, 9, 101];
+    let keys1 = [0u64, 7];
+    let mut buckets = vec![0u8; 0x58 * 2];
+    let put = |b: &mut Vec<u8>, at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+    put(&mut buckets, 4, &2u32.to_le_bytes());
+    put(&mut buckets, 8, &(keys0.as_ptr() as usize).to_le_bytes());
+    put(&mut buckets, 0x48, &(pairs0.as_ptr() as usize).to_le_bytes());
+    put(&mut buckets, 0x50, &2u16.to_le_bytes());
+    put(&mut buckets, 0x58 + 4, &2u32.to_le_bytes());
+    put(&mut buckets, 0x58 + 8, &(keys1.as_ptr() as usize).to_le_bytes());
+    let count = 2u32;
+    let got = world::keys_in(&count as *const u32 as usize, buckets.as_ptr() as usize);
+    assert_eq!(got, vec![3, 5, 7, 9]);
+}

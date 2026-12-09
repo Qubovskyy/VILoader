@@ -1,5 +1,6 @@
 // Classes over the natives (gta6.hpp): entities, peds, vehicles, the player, cameras, the world, controls,
-// rays and models. Header-only, C++17; needs no generated header. Call everything inside a tick.
+// rays, models, the game's file system and drawing in the world. Header-only, C++17; needs no generated header.
+// Call everything inside a tick (Files and Models::all also work outside one).
 //
 //   #include "gta6_world.hpp"
 //   gta6::on_tick([] {
@@ -14,6 +15,11 @@
 // each is the database's confidence. A native that crashes is turned off by gta6 and its calls return zero.
 #pragma once
 #include <cmath>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <cstring>
 
 #include "gta6.hpp"
 
@@ -140,6 +146,15 @@ constexpr uint64_t REQUEST_MODEL = 0x9DB903CF05D701C5;                // corrobo
 constexpr uint64_t HAS_MODEL_LOADED = 0x622A2E49ED7C4747;             // corroborated
 constexpr uint64_t IS_MODEL_IN_CDIMAGE = 0x8E930071290C4928;          // corroborated
 constexpr uint64_t SET_MODEL_AS_NO_LONGER_NEEDED = 0xD742B065B5269106;  // corroborated
+constexpr uint64_t IS_MODEL_VALID = 0xF848F103C6D37271;               // corroborated
+constexpr uint64_t IS_MODEL_A_VEHICLE = 0xD21824F5CAB09D98;           // corroborated
+constexpr uint64_t IS_MODEL_A_PED = 0x292E82253C0F6216;               // corroborated
+constexpr uint64_t SET_PLAYER_MODEL = 0x895CEAF912BFC7FF;             // corroborated; queued, model key 64-bit
+constexpr uint64_t GET_CLOSEST_VEHICLE = 0xC9BAE7E4AD0BA2FC;          // corroborated
+constexpr uint64_t GET_CLOSEST_PED = 0x58807E9B3CC54789;              // corroborated
+constexpr uint64_t CREATE_PED_ASYNC = 0x84FAC91ED5FE7B56;             // VI_CREATE_PED_ASYNC, inferred-medium
+constexpr uint64_t SET_CURRENT_PED_WEAPON = 0xAB6883F352096D4D;       // corroborated
+constexpr uint64_t IS_WEAPON_VALID = 0xA30CCB4C6C838EE9;              // corroborated
 }  // namespace n
 
 class Vehicle;
@@ -159,7 +174,8 @@ public:
     bool is_ped() const { return invoke<BOOL>(n::IS_ENTITY_A_PED, h); }
     bool is_vehicle() const { return invoke<BOOL>(n::IS_ENTITY_A_VEHICLE, h); }
     bool is_object() const { return invoke<BOOL>(n::IS_ENTITY_AN_OBJECT, h); }
-    Hash model() const { return invoke<Hash>(n::GET_ENTITY_MODEL, h); }
+    // The model's key (64-bit, gta6::model_key of its name).
+    uint64_t model() const { return invoke<uint64_t>(n::GET_ENTITY_MODEL, h); }
 
     Vector3 position() const { return invoke<Vector3>(n::GET_ENTITY_COORDS, h, BOOL{1}); }
     // Moves it there; `clear_area` lets the game push others out of the way.
@@ -172,6 +188,12 @@ public:
     // As the game gives it, rotation order 2 (no SET heading: SET_ENTITY_HEADING crashed in tests).
     Vector3 rotation() const { return invoke<Vector3>(n::GET_ENTITY_ROTATION, h, 2); }
     void set_rotation(Vector3 rot) const { invoke(n::SET_ENTITY_ROTATION, h, rot, 2, BOOL{1}); }
+    // Turns it about the vertical axis by `delta`, in the units rotation() gives (SET_ENTITY_HEADING crashed).
+    void turn(float delta) const {
+        Vector3 r = rotation();
+        r.z += delta;
+        set_rotation(r);
+    }
     Vector3 forward() const { return invoke<Vector3>(n::GET_ENTITY_FORWARD_VECTOR, h); }
     // A point in its own space (x right, y forward, z up) in the world's.
     Vector3 offset(Vector3 local) const { return invoke<Vector3>(n::GET_OFFSET_IN_WORLD, h, local); }
@@ -221,6 +243,14 @@ public:
     void set_can_ragdoll(bool on) const { invoke(n::SET_PED_CAN_RAGDOLL, h, BOOL{on}); }
     // Stops whatever it does at once.
     void stop() const { invoke(n::CLEAR_PED_TASKS_IMMEDIATELY, h, BOOL{0}, BOOL{0}); }
+    // Experimental: asks the game for a ped of a model at a place (VI_CREATE_PED_ASYNC; needs the lent game
+    // script). Gives the game's request id, 0 if refused; the ped comes later (World::closest_ped finds it).
+    static uint64_t spawn_async(uint64_t model_key, Vector3 at, float heading = 0) {
+        return invoke<uint64_t>(n::CREATE_PED_ASYNC, model_key, at, heading, BOOL{0}, BOOL{0}, BOOL{1}, uint64_t{0},
+                                uint64_t{0}, 0, BOOL{0}, Handle{}, 0);
+    }
+    // Equips a weapon it has.
+    void equip_weapon(Hash weapon) const { invoke(n::SET_CURRENT_PED_WEAPON, h, weapon, BOOL{1}, 0, BOOL{0}, BOOL{0}, 0); }
     // Seat -1 is the driver's.
     void put_into(const Entity& vehicle, int seat = -1) const { invoke(n::SET_PED_INTO_VEHICLE, h, vehicle.h, seat); }
     void set_infinite_ammo(bool on) const { invoke(n::SET_PED_INFINITE_AMMO_CLIP, h, BOOL{on}); }
@@ -245,6 +275,16 @@ public:
     // 0 normal, 1 always off, 2 always on (as GTA V).
     void set_lights(int state) const { invoke(n::SET_VEHICLE_LIGHTS, h, state); }
     void explode() const { invoke(n::EXPLODE_VEHICLE, h, BOOL{1}, BOOL{0}, Handle{}); }
+
+    // A vehicle of a model in front of the player, as the game's vehicle cheats spawn them (it gives no handle:
+    // World::closest_vehicle finds it). False if the game's spawn was not found or crashed.
+    static bool spawn(uint64_t model_key) { return api()->spawn_vehicle(model_key) == VI_OK; }
+    // The models the game's own vehicle cheats spawn.
+    static std::vector<uint64_t> cheat_models() {
+        std::vector<uint64_t> v(static_cast<size_t>(api()->cheat_vehicles(nullptr, 0)));
+        if (!v.empty()) api()->cheat_vehicles(v.data(), static_cast<int>(v.size()));
+        return v;
+    }
 };
 
 inline Vehicle Ped::vehicle() const { return Vehicle(invoke<Handle>(n::GET_VEHICLE_PED_IS_USING, h, BOOL{0})); }
@@ -255,6 +295,8 @@ struct Player {
     static Vehicle vehicle() { return ped().vehicle(); }
     static int wanted_level() { return invoke<int>(n::GET_PLAYER_WANTED_LEVEL, ped().h); }
     static void clear_wanted() { invoke(n::CLEAR_PLAYER_WANTED_LEVEL, ped().h); }
+    // Becomes a ped model: request it first (Model::request) and call once it is loaded. The game queues it.
+    static void set_model(uint64_t model_key) { invoke(n::SET_PLAYER_MODEL, 0, model_key, BOOL{0}); }
 };
 
 // A script camera, shown instead of the game's while it lives and is active. Creating one needs a game script
@@ -356,6 +398,17 @@ struct World {
         at = invoke<Vector3>(n::GET_WAYPOINT_COORDS);
         return true;
     }
+    // The vehicle nearest a point within `radius` m (any model); empty if none.
+    static Vehicle closest_vehicle(Vector3 at, float radius) {
+        return Vehicle(invoke<Handle>(n::GET_CLOSEST_VEHICLE, at, radius, uint64_t{0}, 70));
+    }
+    // The ped nearest a point within `radius` m, other than `ignore`; empty if none.
+    static Ped closest_ped(Vector3 at, float radius, Entity ignore = {}) {
+        alignas(16) Handle found{};
+        if (!invoke<BOOL>(n::GET_CLOSEST_PED, at, radius, BOOL{1}, BOOL{1}, &found, BOOL{0}, BOOL{0}, BOOL{0}, -1))
+            return {};
+        return found == ignore.h ? Ped{} : Ped(found);
+    }
     // Where a world point is on screen (0..1 each way); false when behind the camera or off screen.
     static bool to_screen(Vector3 world, float& x, float& y) {
         return invoke<BOOL>(n::GET_SCREEN_COORD_FROM_WORLD_COORD, world, &x, &y);
@@ -398,17 +451,88 @@ struct Ray {
 #pragma warning(pop)
 #endif
 
-// Model streaming: request, wait until loaded (a tick or more), use, release.
+// A model by its key (64-bit). Streaming: request, wait until loaded (a tick or more), use, release.
 struct Model {
-    Hash hash = 0;
+    uint64_t key = 0;
     Model() = default;
-    Model(Hash h) : hash(h) {}
-    Model(const char* name) : hash(joaat(name)) {}
+    Model(uint64_t k) : key(k) {}
+    Model(const char* name) : key(model_key(name)) {}
     // In the game's files at all.
-    bool exists() const { return invoke<BOOL>(n::IS_MODEL_IN_CDIMAGE, hash); }
-    void request() const { invoke(n::REQUEST_MODEL, hash, BOOL{0}); }
-    bool loaded() const { return invoke<BOOL>(n::HAS_MODEL_LOADED, hash); }
-    void release() const { invoke(n::SET_MODEL_AS_NO_LONGER_NEEDED, hash); }
+    bool exists() const { return invoke<BOOL>(n::IS_MODEL_IN_CDIMAGE, key); }
+    bool valid() const { return invoke<BOOL>(n::IS_MODEL_VALID, key); }
+    bool is_vehicle() const { return invoke<BOOL>(n::IS_MODEL_A_VEHICLE, key); }
+    bool is_ped() const { return invoke<BOOL>(n::IS_MODEL_A_PED, key); }
+    void request() const { invoke(n::REQUEST_MODEL, key, BOOL{0}); }
+    bool loaded() const { return invoke<BOOL>(n::HAS_MODEL_LOADED, key); }
+    void release() const { invoke(n::SET_MODEL_AS_NO_LONGER_NEEDED, key); }
+
+    // Every model key the game knows: peds, vehicles and objects (tens of thousands; sort them with is_vehicle /
+    // is_ped, a few thousand a tick).
+    static std::vector<uint64_t> all() {
+        std::vector<uint64_t> v(static_cast<size_t>(api()->models(nullptr, 0)));
+        if (!v.empty()) v.resize(static_cast<size_t>(api()->models(v.data(), static_cast<int>(v.size()))));
+        return v;
+    }
+};
+
+// The game's file system: what is mounted ("common:/", "platform:/"...) and the files under it, inside the .rpf
+// archives too (as the game itself lists them).
+struct Files {
+    struct Entry {
+        std::string name;  // inside an archive a path
+        uint64_t size;
+        uint32_t attributes;
+        bool folder() const { return (attributes & 0x10) != 0; }
+    };
+    static std::vector<std::string> mounts() {
+        std::vector<std::string> out;
+        std::vector<char> buf(16384);
+        api()->mounts(buf.data(), static_cast<int>(buf.size()));
+        for (const char* p = buf.data(); *p; p += std::strlen(p) + 1) out.emplace_back(p);
+        return out;
+    }
+    // Empty if nothing is there or nothing is mounted there.
+    static std::vector<Entry> list(const std::string& path) {
+        std::vector<Entry> out;
+        api()->list_files(path.c_str(),
+                          [](void* user, const char* name, uint64_t size, uint32_t attributes) {
+                              static_cast<std::vector<Entry>*>(user)->push_back({name, size, attributes});
+                          },
+                          &out);
+        return out;
+    }
+    // The whole file, as the device gives it; empty if it cannot be read.
+    static std::vector<uint8_t> read(const std::string& path) {
+        uint64_t size = 0;
+        int rc = api()->read_file(path.c_str(), nullptr, 0, &size);
+        if (rc != VI_E_ARGS || size == 0 || size > (1ull << 31)) return {};
+        std::vector<uint8_t> data(static_cast<size_t>(size));
+        if (api()->read_file(path.c_str(), data.data(), size, &size) != VI_OK) return {};
+        data.resize(static_cast<size_t>(size));
+        return data;
+    }
+};
+
+// Drawing in the world over the game, inside a vi::Draw.
+struct Screen {
+    static bool point(Vector3 world, float& x, float& y) { return World::to_screen(world, x, y); }
+    static void line(vi::Draw& d, Vector3 a, Vector3 b, float width, uint32_t argb) {
+        float ax, ay, bx, by;
+        if (point(a, ax, ay) && point(b, bx, by)) d.line(ax, ay, bx, by, width, argb);
+    }
+    static void text(vi::Draw& d, Vector3 at, float size, uint32_t argb, const std::string& s) {
+        float x, y;
+        if (point(at, x, y)) d.text(x, y, size, argb, s);
+    }
+    // A box around a point, `half` m each way.
+    static void box(vi::Draw& d, Vector3 c, float half, uint32_t argb) {
+        for (int i = 0; i < 4; ++i) {
+            float sx = (i & 1) ? half : -half, sy = (i & 2) ? half : -half;
+            line(d, c + Vector3{sx, sy, -half}, c + Vector3{sx, sy, half}, 0.002f, argb);
+            line(d, c + Vector3{sx, -half, sy}, c + Vector3{sx, half, sy}, 0.002f, argb);
+            line(d, c + Vector3{-half, sx, sy}, c + Vector3{half, sx, sy}, 0.002f, argb);
+        }
+    }
 };
 
 }  // namespace sdk

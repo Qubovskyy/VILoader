@@ -28,7 +28,7 @@ use std::sync::{Mutex, OnceLock};
 
 use vi_modapi::{VI_E_ARGS, VI_E_CRASHED, VI_E_FAILED, VI_OK, ViApi};
 
-pub const GTA6_API_VERSION: u32 = 2;
+pub const GTA6_API_VERSION: u32 = 3;
 /// The most argument or result slots one call takes.
 pub const MAX_SLOTS: usize = 32;
 
@@ -54,6 +54,21 @@ pub struct Gta6Api {
     /// gives it back. Some natives misbehave with one: GET_SHAPE_TEST_RESULT makes a script handle of what a ray
     /// hit and crashes on the map. VI_E_FAILED outside a tick or when no script is lent. (Version 2.)
     pub script: unsafe extern "C" fn(on: c_int) -> c_int,
+
+    // ---- version 3 (world.rs)
+    /// Every model key the game knows (64-bit: the low half of MurmurHash3 x64-128 of the lower-cased name);
+    /// fills up to `max` into `out` (may be NULL) and gives the count.
+    pub models: unsafe extern "C" fn(out: *mut u64, max: c_int) -> c_int,
+    /// The mount prefixes ("common:/"...) into `out`, each ending with a 0, then another 0; their count.
+    pub mounts: unsafe extern "C" fn(out: *mut c_char, size: c_int) -> c_int,
+    /// `cb` for each file the game lists under a path, inside the .rpf archives too; the count.
+    pub list_files: unsafe extern "C" fn(path: *const c_char, cb: world::FileCallback, user: *mut c_void) -> c_int,
+    /// Reads a whole file through the game's file system; `*size` gets its size.
+    pub read_file: unsafe extern "C" fn(path: *const c_char, buf: *mut c_void, max: u64, size: *mut u64) -> c_int,
+    /// Spawns a vehicle of a model key in front of the player (the game's vehicle cheats' spawn); inside a tick.
+    pub spawn_vehicle: unsafe extern "C" fn(key: u64) -> c_int,
+    /// The model keys of the game's own vehicle cheats; their count.
+    pub cheat_vehicles: unsafe extern "C" fn(out: *mut u64, max: c_int) -> c_int,
 }
 
 pub type TickCallback = unsafe extern "C" fn(user: *mut c_void);
@@ -600,6 +615,7 @@ fn init(api: &'static ViApi) -> Result<String, String> {
         api.log_str("the natives' lock was not found: a native that crashes may stall the game");
     }
     STATE.set(State { natives, names, lock }).map_err(|_| "initialised twice")?;
+    api.log_str(&world::find(api));
 
     // Two places the ticks can run from; whichever the game calls first drives them.
     let mut sources = Vec::new();
@@ -682,9 +698,17 @@ pub unsafe extern "C" fn vi_mod_init(api: *const ViApi) -> c_int {
         on_tick,
         hash_of,
         script,
+        models: world::api_models,
+        mounts: world::api_mounts,
+        list_files: world::api_list_files,
+        read_file: world::api_read_file,
+        spawn_vehicle: world::api_spawn_vehicle,
+        cheat_vehicles: world::api_cheat_vehicles,
     });
     unsafe { (api.publish)(api, c"gta6".as_ptr(), out as *const Gta6Api as *mut c_void) }
 }
+
+pub mod world;
 
 #[cfg(test)]
 mod tests;

@@ -137,6 +137,51 @@ constexpr uint32_t joaat(const char* s) {
     return h;
 }
 
+// A model's key as GTA VI's model natives take it (64-bit): the low half (h1) of MurmurHash3 x64-128, seed 0,
+// of the lower-cased name. MurmurHash3 is Austin Appleby's, public domain.
+inline uint64_t model_key(const char* name) {
+    auto rotl = [](uint64_t x, int r) { return (x << r) | (x >> (64 - r)); };
+    auto fmix = [](uint64_t k) {
+        k ^= k >> 33;
+        k *= 0xff51afd7ed558ccdULL;
+        k ^= k >> 33;
+        k *= 0xc4ceb9fe1a85ec53ULL;
+        return k ^ (k >> 33);
+    };
+    uint8_t buf[256];
+    size_t len = 0;
+    for (; name[len] && len < sizeof buf; ++len) {
+        char c = name[len];
+        buf[len] = static_cast<uint8_t>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    }
+    const uint64_t c1 = 0x87c37b91114253d5ULL, c2 = 0x4cf5ad432745937fULL;
+    uint64_t h1 = 0, h2 = 0;
+    size_t blocks = len / 16;
+    for (size_t i = 0; i < blocks; ++i) {
+        uint64_t k1, k2;
+        std::memcpy(&k1, buf + i * 16, 8);
+        std::memcpy(&k2, buf + i * 16 + 8, 8);
+        h1 ^= rotl(k1 * c1, 31) * c2;
+        h1 = (rotl(h1, 27) + h2) * 5 + 0x52dce729;
+        h2 ^= rotl(k2 * c2, 33) * c1;
+        h2 = (rotl(h2, 31) + h1) * 5 + 0x38495ab5;
+    }
+    const uint8_t* tail = buf + blocks * 16;
+    size_t rest = len & 15;
+    uint64_t k1 = 0, k2 = 0;
+    for (size_t i = rest; i > 8; --i) k2 = (k2 << 8) | tail[i - 1];
+    for (size_t i = rest < 8 ? rest : 8; i > 0; --i) k1 = (k1 << 8) | tail[i - 1];
+    if (rest > 8) h2 ^= rotl(k2 * c2, 33) * c1;
+    if (rest > 0) h1 ^= rotl(k1 * c1, 31) * c2;
+    h1 ^= len;
+    h2 ^= len;
+    h1 += h2;
+    h2 += h1;
+    h1 = fmix(h1);
+    h2 = fmix(h2);
+    return h1 + h2;
+}
+
 // The C call, with its error code.
 inline int invoke_raw(uint64_t hash, const uint64_t* args, uint32_t nargs, uint64_t* ret, uint32_t nret) {
     return api()->invoke(hash, args, nargs, ret, nret);

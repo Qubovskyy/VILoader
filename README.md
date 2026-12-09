@@ -390,12 +390,24 @@ functions (natives). Build it with `cargo build --release -p gta6` and put
 
 | Field | |
 | --- | --- |
-| `version`, `size` | `GTA6_API_VERSION` (1) and `sizeof(Gta6Api)` |
+| `version`, `size` | `GTA6_API_VERSION` (3) and `sizeof(Gta6Api)` |
 | `native_count` | How many natives were found |
 | `uintptr_t native(uint64_t hash)` | A native's handler, 0 if there is none |
 | `int invoke(uint64_t hash, const uint64_t* args, uint32_t nargs, uint64_t* ret, uint32_t nret)` | Calls a native. Only inside an `on_tick` callback (`VI_E_FAILED` elsewhere); `VI_E_ARGS` for an unknown hash; at most `GTA6_MAX_SLOTS` (32) slots |
 | `int on_tick(Gta6TickCallback cb, void* user)` | `cb(user)` once per frame on the game's script thread |
 | `uint64_t hash_of(const char* name)` | A native's hash by name (`"PLAYER_PED_ID"`), 0 if unknown; needs `natives.json` in `VILoader\` |
+| `int script(int on)` | (2) Inside a tick: 0 takes the lent game script away, 1 gives it back (rays need it away) |
+| `int models(uint64_t* out, int max)` | (3) Every model key the game knows (peds, vehicles, objects); the count |
+| `int mounts(char* out, int size)` | (3) The file system's mount prefixes (`common:/`, `platform:/`...) |
+| `int list_files(const char* path, Gta6FileCallback cb, void* user)` | (3) The files the game lists under a path, inside `.rpf` archives too |
+| `int read_file(const char* path, void* buf, uint64_t max, uint64_t* size)` | (3) A whole file through the game's file system |
+| `int spawn_vehicle(uint64_t key)` | (3) A vehicle of a model in front of the player, as the vehicle cheats spawn |
+| `int cheat_vehicles(uint64_t* out, int max)` | (3) The models of the game's own vehicle cheats |
+
+**Model keys are 64-bit**: the low half of MurmurHash3 x64-128 (seed 0) of the
+lower-cased model name, `gta6::model_key("sanchez")`. The model natives
+(`IS_MODEL_IN_CDIMAGE`, `REQUEST_MODEL`, `GET_ENTITY_MODEL`...) take and give
+these, not the 32-bit `joaat` the database's `Hash` suggests.
 
 Arguments and results are 8-byte slots. Entities (`Ped`, `Vehicle`, `Object`,
 ...) are 16-byte handles and `Vector3` is four floats: each takes two slots.
@@ -481,16 +493,18 @@ to the generated natives as they are.
 
 | Class | What it gives |
 | --- | --- |
-| `Entity` | Position (get, set, exact), heading, rotation, forward, offsets, speed, velocity, push, health, dead/in air/in water, invincible, frozen, visible, collision, gravity, alpha, model, remove |
-| `Ped` | Vehicle it uses, in vehicle/on foot/swimming/ragdoll, stop, put into a seat, infinite ammo |
-| `Vehicle` | Driver and seats, repair, engine on/off and health, flip upright, forward speed, doors, locks, lights, explode |
-| `Player` | The player's ped and vehicle, wanted level |
+| `Entity` | Position (get, set, exact), heading, rotation, turn, forward, offsets, speed, velocity, push, health, dead/in air/in water, invincible, frozen, visible, collision, gravity, alpha, model key, remove |
+| `Ped` | Vehicle it uses, in vehicle/on foot/swimming/ragdoll, stop, put into a seat, infinite ammo, equip a weapon; `spawn_async` (experimental) |
+| `Vehicle` | Driver and seats, repair, engine on/off and health, flip upright, forward speed, doors, locks, lights, explode; `spawn(key)`, `cheat_models()` |
+| `Player` | The player's ped and vehicle, wanted level, `set_model(key)` |
 | `Camera` | A script camera (RAII): position, rotation in degrees, FOV, show; the game camera's position, rotation and FOV |
 | `Controls` | Pressed, just pressed, value, disable, enable, by input name |
 | `Time` | Clock, pause, frame time, game timer, time scale |
-| `World` | Weather, rain, wind, explosions, ground height, waypoint, world to screen |
+| `World` | Weather, rain, wind, explosions, ground height, waypoint, world to screen, closest vehicle, closest ped |
 | `Ray` | Line of sight through the map; from the camera |
-| `Model` | Exists, request, loaded, release |
+| `Model` | By key or name: exists, valid, is vehicle, is ped, request, loaded, release; `Model::all()` every model the game knows |
+| `Files` | `mounts()`, `list(path)`, `read(path)`: the game's file system, `.rpf` archives included |
+| `Screen` | Lines, text and boxes in the world, inside a `vi::Draw` |
 
 `Vector3` gets `+ - * /`, `dot`, `cross`, `length`, `distance`, `normalize`
 and `direction_of(rotation)`.
