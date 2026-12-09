@@ -179,7 +179,9 @@ fn schedule(proxied: Result<Option<&'static str>, String>, static_load: bool) {
         Ok(None) => log(&format!("VILoader {} in {exe_name}", env!("CARGO_PKG_VERSION"))),
         Err(e) => log(&format!("VILoader: {e}")),
     }
-    let start = if static_load { &config.start } else { &Start::Now }; // loaded late: the entry point has run
+    // Loaded late, the entry point has run; a layer's title thread starts after its own start-up (Larp loads
+    // winmm.dll dynamically, before the title's image), so that one is still waited for.
+    let start = if static_load || matches!(config.start, Start::Thread(_)) { &config.start } else { &Start::Now };
     let armed = match start {
         Start::Now => std::thread::Builder::new().name("viloader".into()).spawn(start_once).map(drop).map_err(|e| e.to_string()),
         Start::Entry => unsafe { hook_entry() },
@@ -271,11 +273,15 @@ fn game_module(prefix: &str) -> Option<(usize, usize)> {
     }
     modules.truncate((needed as usize / size_of::<HMODULE>()).min(modules.len()));
     let prefix = prefix.to_ascii_lowercase();
-    modules.into_iter().find_map(|m| {
-        let mut name = [0u16; 260];
-        let len = unsafe { GetModuleBaseNameW(process, m, name.as_mut_ptr(), name.len() as u32) } as usize;
-        String::from_utf16_lossy(&name[..len]).to_ascii_lowercase().starts_with(&prefix).then(|| module_size(m)).flatten()
-    })
+    // The layer's title DLLs share the prefix: the game is the biggest.
+    modules
+        .into_iter()
+        .filter_map(|m| {
+            let mut name = [0u16; 260];
+            let len = unsafe { GetModuleBaseNameW(process, m, name.as_mut_ptr(), name.len() as u32) } as usize;
+            String::from_utf16_lossy(&name[..len]).to_ascii_lowercase().starts_with(&prefix).then(|| module_size(m)).flatten()
+        })
+        .max_by_key(|&(_, size)| size)
 }
 
 /// The game APIs, then the mods; each one's `vi_mod_ready` once all are initialised.
