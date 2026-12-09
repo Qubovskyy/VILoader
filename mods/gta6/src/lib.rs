@@ -26,7 +26,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use vi_modapi::{VI_E_ARGS, VI_E_FAILED, VI_OK, ViApi};
+use vi_modapi::{VI_E_ARGS, VI_E_CRASHED, VI_E_FAILED, VI_OK, ViApi};
 
 pub const GTA6_API_VERSION: u32 = 2;
 /// The most argument or result slots one call takes.
@@ -208,6 +208,58 @@ fn sections(headers: &[u8]) -> Option<Vec<([u8; 8], u32, u32)>> {
 struct State {
     natives: HashMap<u64, usize>,
     names: HashMap<String, u64>,
+    /// The lock every handler holds while it runs, and the game's function that leaves it (0, 0: not found).
+    lock: (usize, usize),
+}
+
+/// Natives that crashed: never called again.
+static BROKEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+unsafe extern "C" {
+    fn gta6_guarded_native(handler: unsafe extern "C" fn(*mut Context), context: *mut Context) -> u32;
+}
+
+/// The lock a handler takes and the function that leaves it. The handler loads the lock's address into a
+/// register (`lea r, [rip+lock]`), then `mov rcx, r; call enter` (or `lea rcx` and the call), and at its end `mov
+/// rcx, r` once more and calls or tail-jumps to leave. `code` is the handler's code at address `at`.
+pub fn handler_lock(code: &[u8], at: usize) -> Option<(usize, usize)> {
+    let rel = |i: usize| Some(i32::from_le_bytes(code.get(i..i + 4)?.try_into().ok()?) as isize);
+    let call_after = |from: usize, ops: &[u8]| (from..(from + 16).min(code.len())).find(|&k| ops.contains(&code[k]));
+    // lea r64, [rip+disp32]: REX.W (R), 8D, mod 00 rm 101.
+    let i = (0..code.len().saturating_sub(7))
+        .find(|&i| matches!(code[i], 0x48 | 0x4C) && code[i + 1] == 0x8D && code[i + 2] & 0xC7 == 0x05)?;
+    let reg = (code[i + 2] >> 3 & 7) | if code[i] == 0x4C { 8 } else { 0 };
+    let lock = (at + i + 7).wrapping_add_signed(rel(i + 3)?);
+    let enter = call_after(i + 7, &[0xE8])?;
+    let enter_to = (at + enter + 5).wrapping_add_signed(rel(enter + 1)?);
+    // mov rcx, r: REX.W (B), 89, mod 11 reg r rm rcx; or lea rcx, [lock] again. Then the first call or jump to
+    // another function than enter is leave (the next handler, past this one's end, would enter again).
+    let mov_rcx = [0x48 | (reg >> 3), 0x89, 0xC1 | (reg & 7) << 3];
+    (enter + 5..code.len().saturating_sub(7)).find_map(|k| {
+        let reload = if code[k..k + 3] == mov_rcx {
+            k + 3
+        } else if code[k..k + 3] == [0x48, 0x8D, 0x0D] && rel(k + 3).map(|r| (at + k + 7).wrapping_add_signed(r)) == Some(lock) {
+            k + 7
+        } else {
+            return None;
+        };
+        let call = call_after(reload, &[0xE8, 0xE9])?;
+        let to = (at + call + 5).wrapping_add_signed(rel(call + 1)?);
+        (to != enter_to).then_some((lock, to))
+    })
+}
+
+/// How deep the current thread holds the natives' lock: the owner's thread id is the high half of its first
+/// word, the depth the word at +16.
+fn lock_depth(lock: usize) -> u32 {
+    let tid = unsafe { windows_sys_thread_id() };
+    let word = unsafe { *(lock as *const u64) };
+    if (word >> 32) as u32 == tid { unsafe { *((lock + 16) as *const u32) } } else { 0 }
+}
+
+unsafe extern "system" {
+    #[link_name = "GetCurrentThreadId"]
+    fn windows_sys_thread_id() -> u32;
 }
 
 static STATE: OnceLock<State> = OnceLock::new();
@@ -395,8 +447,30 @@ unsafe extern "C" fn invoke(hash: u64, args: *const u64, nargs: u32, ret: *mut u
         a.0[..nargs as usize].copy_from_slice(unsafe { std::slice::from_raw_parts(args, nargs as usize) });
     }
     let mut ctx = Context { args: a.0.as_mut_ptr(), ret: r.0.as_mut_ptr(), count: nargs as i32, rest: [0; 23] };
+    if BROKEN.lock().is_ok_and(|b| b.contains(&hash)) {
+        return VI_E_CRASHED;
+    }
     let f: unsafe extern "C" fn(*mut Context) = unsafe { std::mem::transmute(handler) };
-    unsafe { f(&mut ctx) };
+    // A crash inside leaves the natives' lock held and the game stalls later: give it back as it was, and never
+    // call that native again.
+    let (lock, leave) = STATE.get().map_or((0, 0), |s| s.lock);
+    let depth = if lock != 0 { lock_depth(lock) } else { 0 };
+    let code = unsafe { gta6_guarded_native(f, &mut ctx) };
+    if code != 0 {
+        if lock != 0 {
+            let leave: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(leave) };
+            while lock_depth(lock) > depth {
+                unsafe { leave(lock) };
+            }
+        }
+        if let Ok(mut b) = BROKEN.lock() {
+            b.push(hash);
+        }
+        if let Some(api) = API.get() {
+            api.log_str(&format!("native {hash:#018X} crashed (exception {code:#010X}): not called again"));
+        }
+        return VI_E_CRASHED;
+    }
     if nret > 0 {
         unsafe { std::slice::from_raw_parts_mut(ret, nret as usize) }.copy_from_slice(&r.0[..nret as usize]);
     }
@@ -514,7 +588,18 @@ fn init(api: &'static ViApi) -> Result<String, String> {
     let db = std::path::Path::new(&mods_dir).join("natives.json");
     let names = if db.exists() { load_names(&db).map_err(|e| format!("{}: {e}", db.display()))? } else { HashMap::new() };
     let found = format!("{} natives, {} names", natives.len(), names.len());
-    STATE.set(State { natives, names }).map_err(|_| "initialised twice")?;
+    // The lock most handlers show (a few take others of their own first).
+    let mut votes: HashMap<(usize, usize), u32> = HashMap::new();
+    for &h in natives.values().take(400) {
+        if let Some(l) = handler_lock(unsafe { std::slice::from_raw_parts(h as *const u8, 0x80) }, h) {
+            *votes.entry(l).or_default() += 1;
+        }
+    }
+    let lock = votes.into_iter().max_by_key(|&(_, n)| n).map_or((0, 0), |(l, _)| l);
+    if lock.0 == 0 {
+        api.log_str("the natives' lock was not found: a native that crashes may stall the game");
+    }
+    STATE.set(State { natives, names, lock }).map_err(|_| "initialised twice")?;
 
     // Two places the ticks can run from; whichever the game calls first drives them.
     let mut sources = Vec::new();

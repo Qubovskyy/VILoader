@@ -12,3 +12,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 vi-modapi = { path = "../../vi-modapi" }
 serde_json = "1"
+
+[build-dependencies]
+cc = "1"

@@ -136,3 +136,42 @@ fn the_mapped_image_gives_natives_and_the_script_update() {
     }
     assert!(functions.binary_search_by_key(targets.first().unwrap(), |f| f.0).is_ok());
 }
+
+#[test]
+fn finds_the_natives_lock_and_its_leave() {
+    let at = 0x1000usize;
+    let rel = |c: &Vec<u8>, len: usize, target: usize| ((target as isize - (at + c.len() + len) as isize) as i32).to_le_bytes();
+    // As the game's: lea rdi, [lock]; mov rcx, rdi; call enter; ...; mov rcx, rdi; add rsp; pop; jmp leave.
+    let mut c = vec![0x56, 0x57, 0x83, 0x79, 0x10, 0x00, 0x48, 0x8D, 0x3D];
+    let r = rel(&c, 4, 0x9000);
+    c.extend(r);
+    c.extend([0x48, 0x89, 0xF9, 0xE8]);
+    let r = rel(&c, 4, 0x2000);
+    c.extend(r);
+    c.extend([0x48, 0x8B, 0x06, 0x48, 0x89, 0xF9, 0x48, 0x83, 0xC4, 0x28, 0x5F, 0x5E, 0xE9]);
+    let r = rel(&c, 4, 0x4000);
+    c.extend(r);
+    assert_eq!(handler_lock(&c, at), Some((0x9000, 0x4000)));
+    // The next handler right after (enters again): not taken for leave.
+    let mut next = c.clone();
+    next.truncate(17); // up to after this handler's enter
+    next.extend([0xC3, 0x48, 0x89, 0xF9, 0xE8]);
+    let r = rel(&next, 4, 0x2000);
+    next.extend(r);
+    assert_eq!(handler_lock(&next, at), None);
+    // The lock straight into rcx: lea rcx, [lock]; call enter; ...; lea rcx, [lock]; call leave.
+    let mut c = vec![0x48, 0x8D, 0x0D];
+    let r = rel(&c, 4, 0x9000);
+    c.extend(r);
+    c.push(0xE8);
+    let r = rel(&c, 4, 0x2000);
+    c.extend(r);
+    c.extend([0x90, 0x48, 0x8D, 0x0D]);
+    let r = rel(&c, 4, 0x9000);
+    c.extend(r);
+    c.push(0xE8);
+    let r = rel(&c, 4, 0x4000);
+    c.extend(r);
+    assert_eq!(handler_lock(&c, at), Some((0x9000, 0x4000)));
+    assert_eq!(handler_lock(&c[..12], at), None);
+}
