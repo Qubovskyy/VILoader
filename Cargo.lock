@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "gta6"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cc",
  "serde_json",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "hello-mod"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "vi-modapi",
 ]
@@ -240,11 +240,11 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vi-modapi"
-version = "0.3.1"
+version = "0.4.0"
 
 [[package]]
 name = "viloader"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cc",
  "retour",

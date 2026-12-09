@@ -362,6 +362,10 @@ struct World {
     }
 };
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)  // padded for the aligned vectors
+#endif
 // A line through the world, as the game's collision sees it.
 struct Ray {
     bool hit = false;
@@ -390,6 +394,9 @@ struct Ray {
         return cast(from, from + direction_of(Camera::gameplay_rotation()) * range, Player::ped());
     }
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 // Model streaming: request, wait until loaded (a tick or more), use, release.
 struct Model {
