@@ -72,14 +72,14 @@ enum Start {
 
 impl Config {
     fn parse(text: &str, exe_name: &str) -> Result<Config, String> {
-        // Built-in profile: Darner (Xbox Series emulator) maps the game as
-        // darner-image-*.dll and starts it on a thread named title-main.
-        let darner = exe_name.eq_ignore_ascii_case("darner.exe");
+        // Built-in profiles: Darner and Larp (Xbox Series compatibility layers) map the game as
+        // <name>-image-*.dll and start it on a thread named title-main.
+        let layer = ["darner", "larp"].into_iter().find(|n| exe_name.eq_ignore_ascii_case(&format!("{n}.exe")));
         let mut c = Config {
             mods_dir: "mods".into(),
             api_dir: "VILoader".into(),
-            game_module: if darner { "darner-image-".into() } else { String::new() },
-            start: if darner { Start::Thread("title-main".into()) } else { Start::Entry },
+            game_module: layer.map_or(String::new(), |n| format!("{n}-image-")),
+            start: if layer.is_some() { Start::Thread("title-main".into()) } else { Start::Entry },
             overlay: true,
             menu_key: 0x76, // F7
         };

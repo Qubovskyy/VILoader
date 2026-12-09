@@ -9,9 +9,9 @@ instead of taking the game down.
 
 > [!NOTE]
 > Tested only with build 1.0.2.1 running through
-> [Darner](https://git.gtahub.st/TrustNo1/Darner). Other launchers should work
-> the same way (see [Configuration](#configuration-viloaderini)), but have not
-> been tested.
+> [Darner](https://git.gtahub.st/TrustNo1/Darner); Larp (`larp.exe`) has a
+> built-in profile too. Other launchers should work the same way (see
+> [Configuration](#configuration-viloaderini)), but have not been tested.
 
 > [!IMPORTANT]
 > This repository contains no files from the game or its Xbox build: no
@@ -49,6 +49,11 @@ instead of taking the game down.
    APIs (modules other mods build on, like `gta6.dll`) in `VILoader\`.
 4. Start the game.
 
+With Darner or Larp, "next to the executable" means next to `darner.exe` or
+`larp.exe` (Larp: `bin\`), not next to the game's own executable. Larp also
+loads every DLL in `bin\mods` by itself, before the game starts; VILoader's
+mods do nothing until VILoader starts them, so that is harmless.
+
 What you see:
 
 - **Start banner**: for a few seconds the bottom right corner shows
@@ -83,7 +88,8 @@ menu_key = F7              ; F1-F24, or a virtual-key code (0x2D = Insert)
 `game_module` is for launchers that load the game as a separate module: mods
 then see that module as "the game" (`game_base`, pattern scans). A few known
 launchers have a built-in profile, so they need no ini; for example
-`darner.exe` gets `game_module = darner-image-` and `start = thread:title-main`.
+`darner.exe` gets `game_module = darner-image-` and `start = thread:title-main`,
+`larp.exe` `game_module = larp-image-` and the same start.
 
 ## Writing a mod
 
