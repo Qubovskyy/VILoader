@@ -8,10 +8,10 @@ function without breaking each other, and a mod that crashes is turned off
 instead of taking the game down.
 
 > [!NOTE]
-> Tested only with build 1.0.2.1 running through
-> [Darner](https://git.gtahub.st/TrustNo1/Darner); Larp (`larp.exe`) has a
-> built-in profile too. Other launchers should work the same way (see
-> [Configuration](#configuration-viloaderini)), but have not been tested.
+> Made for and tested with build 1.0.2.1 running through **Larp**
+> (`larp.exe`), which needs no configuration: VILoader knows how Larp loads
+> the game. Other launchers may work with a `viloader.ini` (see
+> [Configuration](#configuration-viloaderini)), but are not tested.
 
 > [!IMPORTANT]
 > This repository contains no files from the game or its Xbox build: no
@@ -31,28 +31,29 @@ instead of taking the game down.
 
 ## Install
 
-1. Build: `cargo build --release` (gives `target\release\winmm.dll`).
-2. Copy it next to the game's executable, **named after a system DLL the game
-   loads**:
+In your Larp folder (the one with `bin\larp.exe`), add these to `bin\`;
+nothing there is replaced:
 
-   | Name | Typical games |
-   | --- | --- |
-   | `winmm.dll`, `version.dll` | Most games |
-   | `dinput8.dll` | Games using DirectInput |
-   | `dsound.dll` | Games using DirectSound |
-   | `winhttp.dll`, `xinput1_3.dll`, `xinput1_4.dll` | Others |
+```
+bin\
+  larp.exe            (Larp's own)
+  winmm.dll           VILoader
+  VILoader\gta6.dll   the GTA VI API that mods use
+  mods\               the mods (*.dll, *.asi, and their .ini files)
+```
 
-   VILoader passes every export of that DLL through to the real one in
-   System32, so the game sees no difference. It also loads as an `.asi` from
-   another ASI loader (under any other name it proxies nothing).
-3. Put mods (`*.dll`, `*.asi`) in `mods\` next to the executable, and game
-   APIs (modules other mods build on, like `gta6.dll`) in `VILoader\`.
-4. Start the game.
+1. Build with `cargo build --release`, or take the files from a release zip.
+   The build gives `target\release\winmm.dll` and `target\release\gta6.dll`.
+2. Copy `winmm.dll` into `bin\`. Larp loads it at start-up; VILoader passes
+   every export through to the real `winmm.dll` in System32.
+3. Copy `gta6.dll` into `bin\VILoader\` and the mods into `bin\mods\`.
+4. Start the game through Larp as usual.
 
-With Darner or Larp, "next to the executable" means next to `darner.exe` or
-`larp.exe` (Larp: `bin\`), not next to the game's own executable. Larp also
-loads every DLL in `bin\mods` by itself, before the game starts; VILoader's
-mods do nothing until VILoader starts them, so that is harmless.
+VILoader waits for Larp to load the game (its `title-main` thread), then
+loads `gta6.dll` and the mods. Larp also loads every DLL in `bin\mods` by
+itself; VILoader's mods do nothing until VILoader starts them, so that is
+harmless. To update VILoader, close the game first: Larp holds `winmm.dll`
+open while it runs.
 
 What you see:
 
@@ -87,9 +88,8 @@ menu_key = F7              ; F1-F24, or a virtual-key code (0x2D = Insert)
 
 `game_module` is for launchers that load the game as a separate module: mods
 then see that module as "the game" (`game_base`, pattern scans). A few known
-launchers have a built-in profile, so they need no ini; for example
-`darner.exe` gets `game_module = darner-image-` and `start = thread:title-main`,
-`larp.exe` `game_module = larp-image-` and the same start.
+launchers have a built-in profile, so they need no ini; `larp.exe` gets
+`game_module = larp-image-` and `start = thread:title-main`.
 
 ## Writing a mod
 
