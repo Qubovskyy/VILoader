@@ -72,9 +72,12 @@ enum Start {
 
 impl Config {
     fn parse(text: &str, exe_name: &str) -> Result<Config, String> {
-        // Built-in profiles: Darner and Larp (Xbox Series compatibility layers) map the game as
-        // <name>-image-*.dll and start it on a thread named title-main.
-        let layer = ["darner", "larp"].into_iter().find(|n| exe_name.eq_ignore_ascii_case(&format!("{n}.exe")));
+        // Built-in profiles: Darner, Larp and Vodka (a Larp fork) map the game as <image>-*.dll and start
+        // it on a thread named title-main.
+        let layer = [("darner", "darner"), ("larp", "larp"), ("vodka", "larp")]
+            .into_iter()
+            .find(|(exe, _)| exe_name.eq_ignore_ascii_case(&format!("{exe}.exe")))
+            .map(|(_, image)| image);
         let mut c = Config {
             mods_dir: "mods".into(),
             api_dir: "VILoader".into(),

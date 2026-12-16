@@ -8,9 +8,9 @@ function without breaking each other, and a mod that crashes is turned off
 instead of taking the game down.
 
 > [!NOTE]
-> Made for and tested with build 1.0.2.1 running through **Larp**
-> (`larp.exe`), which needs no configuration: VILoader knows how Larp loads
-> the game. Other launchers may work with a `viloader.ini` (see
+> Made for build 1.0.2.1 running through **Larp** (`larp.exe`) or its fork
+> **Vodka** (`vodka.exe`); neither needs configuration: VILoader knows how they
+> load the game. Other launchers may work with a `viloader.ini` (see
 > [Configuration](#configuration-viloaderini)), but are not tested.
 
 > [!IMPORTANT]
@@ -31,8 +31,9 @@ instead of taking the game down.
 
 ## Install
 
-In your Larp folder (the one with `bin\larp.exe`), add these to `bin\`;
-nothing there is replaced:
+Add these next to the launcher's executable: in Larp's `bin\` (beside
+`larp.exe`), in Vodka's folder (beside `vodka.exe`). Nothing there is
+replaced:
 
 ```
 bin\
@@ -47,13 +48,12 @@ bin\
 2. Copy `winmm.dll` into `bin\`. Larp loads it at start-up; VILoader passes
    every export through to the real `winmm.dll` in System32.
 3. Copy `gta6.dll` into `bin\VILoader\` and the mods into `bin\mods\`.
-4. Start the game through Larp as usual.
+4. Start the game through Larp or Vodka as usual.
 
-VILoader waits for Larp to load the game (its `title-main` thread), then
-loads `gta6.dll` and the mods. Larp also loads every DLL in `bin\mods` by
-itself; VILoader's mods do nothing until VILoader starts them, so that is
-harmless. To update VILoader, close the game first: Larp holds `winmm.dll`
-open while it runs.
+VILoader waits for the launcher to load the game (its `title-main` thread),
+then loads `gta6.dll` and the mods. Larp and Vodka also load every DLL in
+`mods\` by themselves; VILoader's mods do nothing until VILoader starts them, so that is
+harmless. To update VILoader, close the game first: the launcher holds `winmm.dll` open while it runs.
 
 What you see:
 
@@ -88,8 +88,8 @@ menu_key = F7              ; F1-F24, or a virtual-key code (0x2D = Insert)
 
 `game_module` is for launchers that load the game as a separate module: mods
 then see that module as "the game" (`game_base`, pattern scans). A few known
-launchers have a built-in profile, so they need no ini; `larp.exe` gets
-`game_module = larp-image-` and `start = thread:title-main`.
+launchers have a built-in profile, so they need no ini; `larp.exe` and
+`vodka.exe` get `game_module = larp-image-` and `start = thread:title-main`.
 
 ## Writing a mod
 

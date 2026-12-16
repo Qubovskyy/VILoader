@@ -14,6 +14,8 @@ fn config_defaults_profiles_and_errors() {
     assert_eq!((d.game_module.as_str(), &d.start), ("darner-image-", &Start::Thread("title-main".into())));
     let l = Config::parse("", "larp.exe").unwrap();
     assert_eq!((l.game_module.as_str(), &l.start), ("larp-image-", &Start::Thread("title-main".into())));
+    let v = Config::parse("", "vodka.exe").unwrap();
+    assert_eq!((v.game_module.as_str(), &v.start), ("larp-image-", &Start::Thread("title-main".into())));
     let e = Config::parse("[loader]\n; comment\nmods_dir = plugins\nstart = thread: Main Thread ; why\ngame_module=\n", "darner.exe").unwrap();
     assert_eq!((e.mods_dir.as_str(), e.game_module.as_str(), &e.start), ("plugins", "", &Start::Thread("Main Thread".into())));
     assert_eq!(Config::parse("start=NOW", "x.exe").unwrap().start, Start::Now);
