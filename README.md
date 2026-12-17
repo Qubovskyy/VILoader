@@ -560,6 +560,7 @@ kylepelham/El1xr, the script update by ScriptHook VI.
 | Mod | What it does |
 | --- | --- |
 | [GTAVI-FPP](https://github.com/Qubovskyy/GTAVI-FPP) | First person: switches on the game's own eye-level first-person view (V or D-pad Right). Also comes without a loader. |
+| [GTAVI-HL2-MOVEMENT](https://github.com/Qubovskyy/GTAVI-HL2-MOVEMENT) | Half-Life 2's movement on foot (F1 or D-pad Left): Source's friction, air strafing, bunny hopping, HL2's jump boost, the camera at HL2's eye height, a speedometer. Also comes with VILoader in one archive. |
 | [`gta6`](mods/gta6) (in this repository) | The game API: script natives for other mods |
 
 Made a mod with VILoader? Open a pull request that adds it here.
