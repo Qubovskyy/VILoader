@@ -145,8 +145,30 @@ fn api_dir() -> PathBuf {
 
 // ---------------------------------------------------------------- start-up
 
+#[cfg(not(feature = "embedded"))]
 #[unsafe(no_mangle)]
 extern "system" fn DllMain(module: HMODULE, reason: u32, reserved: *mut c_void) -> i32 {
+    dll_main(module, reason, reserved)
+}
+
+/// A mod built into the same DLL as VILoader (feature `embedded`): its `vi_mod_init` and `vi_mod_ready`.
+pub struct Builtin {
+    pub name: &'static str,
+    pub game_api: bool,
+    pub init: unsafe extern "C" fn(*const ViApi) -> c_int,
+    pub ready: Option<unsafe extern "C" fn(*const ViApi)>,
+}
+
+static BUILTINS: OnceLock<&'static [Builtin]> = OnceLock::new();
+
+/// With these, VILoader starts only them (game APIs first, as listed), not the DLLs of its folders. Call before
+/// `dll_main`.
+pub fn set_builtins(mods: &'static [Builtin]) {
+    let _ = BUILTINS.set(mods);
+}
+
+/// VILoader's start-up, for a DLL that links it in (feature `embedded`) and has its own DllMain.
+pub fn dll_main(module: HMODULE, reason: u32, reserved: *mut c_void) -> i32 {
     if reason == DLL_PROCESS_ATTACH {
         let stem = module_path(module).file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let proxied = proxy::init(&stem);
@@ -252,7 +274,10 @@ fn start() {
     };
     GAME.get_or_init(|| (base, size));
     log(&format!("VILoader: game module at {base:#x} ({size:#x} bytes)"));
-    load_all(&api_dir(), &mods_dir());
+    match BUILTINS.get() {
+        Some(builtins) => load_builtins(builtins),
+        None => load_all(&api_dir(), &mods_dir()),
+    }
     log(&format!("VILoader: {}", mods::summary()));
     let (key, show) = CONFIG.get().map_or((0x76, true), |c| (c.menu_key, c.overlay));
     overlay::start(key, show);
@@ -292,6 +317,39 @@ fn load_all(apis: &Path, mods: &Path) {
     let mut ready = Vec::new();
     load_dir(apis, true, &mut ready);
     load_dir(mods, false, &mut ready);
+    for (api, r) in ready {
+        let _ = unsafe { guard::call_mod(r, api as *const ViApi as usize, 0, 0) };
+    }
+}
+
+fn load_builtins(builtins: &[Builtin]) {
+    let mut ready = Vec::new();
+    for b in builtins.iter().filter(|b| b.game_api).chain(builtins.iter().filter(|b| !b.game_api)) {
+        let dir = if b.game_api { api_dir() } else { mods_dir() };
+        mods::add(mods::Mod {
+            name: b.name.into(),
+            file: "(built in)".into(),
+            base: 0,
+            size: 0,
+            api: true,
+            game_api: b.game_api,
+            status: mods::Status::Running,
+        });
+        let api: &'static ViApi = Box::leak(Box::new(make_api(b.name, &dir)));
+        match unsafe { guard::call_mod(b.init as *const c_void, api as *const ViApi as usize, 0, 0) } {
+            Ok(r) if r as c_int == 0 => {
+                log(&format!("[{}] loaded (built in)", b.name));
+                if let Some(r) = b.ready {
+                    ready.push((api, r as *const c_void));
+                }
+            }
+            Ok(r) => {
+                log(&format!("[{}] vi_mod_init failed ({})", b.name, r as c_int));
+                mods::set_status(b.name, mods::Status::InitFailed(r as c_int));
+            }
+            Err(()) => {}
+        }
+    }
     for (api, r) in ready {
         let _ = unsafe { guard::call_mod(r, api as *const ViApi as usize, 0, 0) };
     }

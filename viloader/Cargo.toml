@@ -9,6 +9,10 @@ license.workspace = true
 name = "winmm"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Linked into another DLL that brings its own mods (`set_builtins`) and its own DllMain (calling `dll_main`).
+embedded = []
+
 [dependencies]
 vi-modapi = { path = "../vi-modapi" }
 retour = "0.3.1"

@@ -674,7 +674,7 @@ fn script_context(api: &ViApi) -> Result<(), String> {
 
 static API_OUT: OnceLock<Gta6Api> = OnceLock::new();
 
-#[unsafe(no_mangle)]
+#[cfg_attr(not(feature = "embedded"), unsafe(no_mangle))]
 pub unsafe extern "C" fn vi_mod_init(api: *const ViApi) -> c_int {
     let api: &'static ViApi = unsafe { &*api };
     if !api.compatible() {
